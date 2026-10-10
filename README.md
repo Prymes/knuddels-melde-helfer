@@ -31,12 +31,16 @@ Updates erhalten.
 ## Neue Version veröffentlichen
 
 1. Änderungen in `melde-helfer.user.js` machen.
-2. Im Kopf `@version` erhöhen (z. B. `2.2` → `2.3`) – sonst erkennt
-   Tampermonkey kein Update.
+2. Im Kopf `@version` erhöhen – sonst erkennt Tampermonkey kein Update.
+   Schema `X.Y.Z`:
+   - `Z` (z. B. `3.0.0` → `3.0.1`): kleine Änderungen ohne neue oder
+     geänderte Funktionen (Texte, Standardwerte, Tippfehler)
+   - `Y` (z. B. `3.0.1` → `3.1.0`): Funktionen neu oder geändert
+   - `X` (z. B. `3.1.0` → `4.0.0`): großer Umbau des Skripts
 3. Committen und pushen:
 
    ```
    git add melde-helfer.user.js
-   git commit -m "Version 2.3: kurze Beschreibung"
+   git commit -m "Version 3.1.0: kurze Beschreibung"
    git push
    ```

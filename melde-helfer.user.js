@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melde-Helfer (für Extended Admincall)
 // @namespace    http://ps.addins.net/
-// @version      2.9
+// @version      3.0.0
 // @description  AE-Helfer, Kommentargenerierung, Verwarntexte und Teamauswahl – läuft zusätzlich zu "Extended Admincall". Mit eigener Einstellungsseite.
 // @author       Prymes
 // @match        https://*.knuddels.de/ac/*
@@ -1660,7 +1660,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
       const copyRow = h("div", { class: "mh-row" },
         createButton("Verwarntext", copyVerwarntext),
         createButton("Adminkommentar", () => {
-          copyToClipboard(buildAdminComment(), "Adminkommentar wurde in die Zwischenablage kopiert.");
+          copyToClipboard(commentCommand(), "Adminkommentar wurde in die Zwischenablage kopiert.");
         }),
         createButton("/macro warn", copyWarnMacro)
       );
@@ -1670,8 +1670,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
         .filter(tpl => (tpl.buttonMeldetypen || []).length)
         .forEach(tpl => {
           const btn = createButton(`Verwarnung „${tpl.title}“`, () => {
-            copyToClipboard(fillTemplate(tpl.text, getPlaceholderValues("bewerten")),
-              "Verwarntext wurde in die Zwischenablage kopiert.");
+            copyToClipboard(warnCommand(tpl), "Verwarntext wurde in die Zwischenablage kopiert.");
           }, "mh-warn-button");
           btn.dataset.meldetypen = tpl.buttonMeldetypen.join(",");
           copyRow.appendChild(btn);
@@ -1887,8 +1886,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
       return;
     }
 
-    copyToClipboard(fillTemplate(tpl.text, getPlaceholderValues("bewerten")),
-      `Verwarntext „${tpl.title}“ wurde in die Zwischenablage kopiert.`);
+    copyToClipboard(warnCommand(tpl), `Verwarntext „${tpl.title}“ wurde in die Zwischenablage kopiert.`);
   }
 
 
@@ -1899,11 +1897,40 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
 
   /**
+   * Die Chat-Eingabe ist einzeilig – Zeilenumbrüche werden deshalb zu
+   * "#" (Zeilenumbruch im Knuddels-Chat, Leerzeile = "##").
+   */
+  function chatLine(text) {
+    return (text || "")
+      .split(/\r?\n/)
+      .map(normalizeSpaces)
+      .join("#")
+      .replace(/^#+|#+$/g, "");
+  }
+
+
+  /**
+   * Verwarntext als Chat-Befehl: /m NICK:Verwarnung§VERWARNTEXT
+   */
+  function warnCommand(tpl) {
+    const values = getPlaceholderValues("bewerten");
+    return `/m ${values.NICK}:Verwarnung§` + chatLine(fillTemplate(tpl.text, values));
+  }
+
+
+  /**
+   * Adminkommentar als Chat-Befehl: /comment NICK:ADMINKOMMENTAR
+   */
+  function commentCommand() {
+    return `/comment ${getPlaceholderValues("bewerten").NICK}:` + chatLine(buildAdminComment());
+  }
+
+
+  /**
    * Button "/macro warn": /macro warn:NICK|ADMINKOMMENTAR|VERWARNTEXT
    *
-   * Die Chat-Eingabe ist einzeilig – Zeilenumbrüche werden deshalb zu
-   * "#" (Zeilenumbruch im Knuddels-Chat, Leerzeile = "##"). Ein "|" in
-   * den Texten würde die Parameter verschieben und wird durch "/" ersetzt.
+   * Ein "|" in den Texten würde die Parameter verschieben und wird
+   * durch "/" ersetzt.
    */
   function copyWarnMacro() {
     const tpl = findWarnTemplate(getAEHelperValues("bewerten").violationIds);
@@ -1913,12 +1940,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
       return;
     }
 
-    const part = text => (text || "")
-      .replace(/\|/g, "/")
-      .split(/\r?\n/)
-      .map(normalizeSpaces)
-      .join("#")
-      .replace(/^#+|#+$/g, "");
+    const part = text => chatLine((text || "").replace(/\|/g, "/"));
     const values = getPlaceholderValues("bewerten");
 
     const macro = "/macro warn:" + [
