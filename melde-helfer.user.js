@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Melde-Helfer (für Extended Admincall)
 // @namespace    http://ps.addins.net/
-// @version      3.0.0
-// @description  AE-Helfer, Kommentargenerierung, Verwarntexte und Teamauswahl – läuft zusätzlich zu "Extended Admincall". Mit eigener Einstellungsseite.
+// @version      3.1.0
+// @description  AE-Helfer, Kommentargenerierung, Verwarntexte, Teamauswahl und KI-Prüfung von Profilfotos – läuft zusätzlich zu "Extended Admincall". Mit eigener Einstellungsseite.
 // @author       Prymes
 // @match        https://*.knuddels.de/ac/*
 // @run-at       document-idle
@@ -13,6 +13,9 @@
 // @grant        GM_setClipboard
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @grant        GM_openInTab
+// @connect      api.thehive.ai
 // ==/UserScript==
 
 /**
@@ -48,6 +51,7 @@
  * 10. Maßnahmen auslesen
  * 11. Kommentargenerierung
  * 12. Verwarntexte
+ * 12a. Profilfoto: KI-Prüfung (Hive) und Bildersuche
  * 13. Listener
  * 14. Menüpunkt
  * 15. Einstellungsseite
@@ -80,6 +84,8 @@
     { key: "aussage", label: "Aussage melden", short: "Aussage", match: /aussage/ },
     { key: "alter", label: "Alter / Geschlecht melden", short: "Alter/Geschl.", match: /alter|geschlecht/ },
     { key: "profil", label: "Profilinhalt melden", short: "Profil", match: /profil/ },
+    { key: "profilbild", label: "Profilbilder melden", short: "Profilbild", match: /profilbild|profilfoto/ },
+    { key: "fotokommentar", label: "Fotokommentar melden", short: "Fotokomm.", match: /fotokommentar|foto-kommentar/ },
     { key: "extrem", label: "Extremistische Aussage melden", short: "AE", match: /extrem/ },
     { key: "jugend", label: "Jugendgefährdende Aussage melden", short: "Jugend", match: /jugend/ },
     { key: "suizid", label: "Suizid-/Amokankündigung melden", short: "Suizid/Amok", match: /suizid|amok/ },
@@ -88,9 +94,10 @@
 
   /**
    * Reihenfolge der Erkennung: spezielle Typen zuerst,
-   * damit z. B. "Extremistische Aussage" nicht als "Aussage" erkannt wird.
+   * damit z. B. "Extremistische Aussage" nicht als "Aussage" und
+   * "Profilbilder" nicht als "Profilinhalt" erkannt wird.
    */
-  const MELDETYP_ERKENNUNG = ["extrem", "jugend", "sexbel", "suizid", "spiel", "profil", "alter", "aussage"];
+  const MELDETYP_ERKENNUNG = ["extrem", "jugend", "sexbel", "suizid", "spiel", "fotokommentar", "profilbild", "profil", "alter", "aussage"];
 
 
   /**
@@ -328,7 +335,7 @@ _Sanktion:_
     {
       title: "UB Allgemein",
       text: "Kein Verstoß erkennbar.",
-      zuordnung: ["aussage|unber", "alter|unber", "profil|unber", "jugend|unber", "suizid|unber", "spiel|unber"]
+      zuordnung: ["aussage|unber", "alter|unber", "profil|unber", "profilbild|unber", "fotokommentar|unber", "jugend|unber", "suizid|unber", "spiel|unber"]
     },
     {
       title: "Sexuelle Belästigung (berechtigt)",
@@ -1003,7 +1010,18 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
     .mh-disabled { opacity: 0.5; }
     .mh-type-edit { padding-top: 2px; padding-bottom: 6px; font-size: 12px; }
 
+    .mh-hive { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
+    .mh-hive-result { font-weight: bold; }
+    .mh-hive-hoch { color: #c62828; }
+    .mh-hive-mittel { color: #e65100; }
+    .mh-hive-niedrig { color: #2e7d32; }
+    .mh-hive-err { color: #c62828; font-weight: normal; }
+    html.mh-dark .mh-hive-hoch, html.mh-dark .mh-hive-err { color: #ff6b6b; }
+    html.mh-dark .mh-hive-mittel { color: #ffb74d; }
+    html.mh-dark .mh-hive-niedrig { color: #81c784; }
+
     html.mh-dark .mh-settings input[type="text"],
+    html.mh-dark .mh-settings input[type="password"],
     html.mh-dark .mh-settings textarea,
     html.mh-dark .mh-settings select { background: #000; color: #fff; border-color: #555; }
     html.mh-dark .mh-badge { background: #444; color: #ddd; }
@@ -1955,6 +1973,244 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
   /**
    * ============================================================
+   * 12a. Profilfoto: KI-Prüfung (Hive) und Bildersuche
+   * ============================================================
+   *
+   * Gilt nur für das gemeldete Foto (img mit mode=viewfoto).
+   *
+   * KI-Prüfung: Nur auf Knopfdruck. Das Foto wird mit der Sitzung der
+   * Seite geladen und als Base64 an Hive geschickt – sonst nichts.
+   * Jede Person trägt ihren eigenen API-Key in den Einstellungen ein
+   * (Tampermonkey-Speicher, nicht Teil der übrigen Konfiguration).
+   *
+   * Search by Image: Öffnet die Bildersuche mehrerer Suchmaschinen in
+   * neuen Tabs (wie „All Search Engines“ im Add-on „Search by Image“).
+   * Die Bildadresse wird aus dem vorhandenen Google-Link übernommen.
+   */
+
+
+  const HIVE_KEY_STORE = "meldeHelferHiveApiKey";
+  const HIVE_URL = "https://api.thehive.ai/api/v3/hive/ai-generated-and-deepfake-content-detection";
+  const HIVE_GRENZE_HOCH = 0.9;    // Empfehlung von Hive
+  const HIVE_GRENZE_MITTEL = 0.5;
+  const HIVE_KEINE_GENERATOREN = new Set(["ai_generated", "not_ai_generated", "deepfake", "none", "inconclusive", "inconclusive_video"]);
+
+  const FOTO_SELECTOR = 'img[src*="mode=viewfoto"]';
+
+  const BILDSUCHE = [
+    { name: "Google Lens", url: u => "https://lens.google.com/uploadbyurl?url=" + encodeURIComponent(u) },
+    { name: "Bing", url: u => "https://www.bing.com/images/search?view=detailv2&iss=sbi&form=SBIVSP&sbisrc=UrlPaste&q=imgurl:" + encodeURIComponent(u) },
+    { name: "Yandex", url: u => "https://yandex.com/images/search?rpt=imageview&url=" + encodeURIComponent(u) },
+    { name: "TinEye", url: u => "https://tineye.com/search?url=" + encodeURIComponent(u) }
+  ];
+
+
+  function getHiveKey() {
+    return String(GM_getValue(HIVE_KEY_STORE, "") || "").trim();
+  }
+
+
+  /**
+   * Nur das gemeldete Foto dieser Seite (gleiche Domain, mode=viewfoto).
+   */
+  function isReportedFoto(img) {
+    try {
+      const url = new URL(img.src, window.location.href);
+      return url.origin === window.location.origin && url.searchParams.get("mode") === "viewfoto";
+    } catch (e) {
+      return false;
+    }
+  }
+
+
+  async function loadImageBase64(src) {
+    const res = await fetch(src, { credentials: "include" });
+    if (!res.ok) throw new Error(`Foto konnte nicht geladen werden (HTTP ${res.status}).`);
+
+    const blob = await res.blob();
+    if (!blob.type.startsWith("image/")) throw new Error("Die Foto-Adresse liefert kein Bild (evtl. abgemeldet?).");
+
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+      reader.onerror = () => reject(new Error("Foto konnte nicht gelesen werden."));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+
+  function hiveErrorText(status, data) {
+    if (status === 401 || status === 403) return "API-Key ungültig oder abgelaufen – bitte in den Melde-Helfer-Einstellungen prüfen.";
+    if (status === 402) return "Hive-Kontingent aufgebraucht.";
+    if (status === 429) return "Zu viele Anfragen an Hive – bitte kurz warten.";
+    const msg = data && (data.message || data.error);
+    return `Fehler von Hive (HTTP ${status})${msg ? ": " + msg : ""}`;
+  }
+
+
+  function hiveRequest(key, base64) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "POST",
+        url: HIVE_URL,
+        headers: {
+          Authorization: "Bearer " + key,
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        data: JSON.stringify({ input: [{ media_base64: base64 }] }),
+        timeout: 60000,
+        anonymous: true,
+        onload: r => {
+          let data = null;
+          try { data = JSON.parse(r.responseText); } catch (e) { /* bleibt null */ }
+
+          if (r.status >= 200 && r.status < 300 && data) resolve(data);
+          else reject(new Error(hiveErrorText(r.status, data)));
+        },
+        onerror: () => reject(new Error("Hive ist nicht erreichbar.")),
+        ontimeout: () => reject(new Error("Hive antwortet nicht (Zeitüberschreitung)."))
+      });
+    });
+  }
+
+
+  /**
+   * { ai, deepfake, generator } aus der Hive-Antwort.
+   */
+  function parseHiveResult(data) {
+    const classes = data && data.output && data.output[0] && data.output[0].classes;
+    if (!Array.isArray(classes)) throw new Error("Unerwartete Antwort von Hive.");
+
+    const scores = {};
+    classes.forEach(c => { scores[c.class] = Number(c.value ?? c.score) || 0; });
+
+    let generator = null;
+    Object.entries(scores).forEach(([name, value]) => {
+      if (HIVE_KEINE_GENERATOREN.has(name)) return;
+      if (!generator || value > generator.value) generator = { name, value };
+    });
+
+    return { ai: scores.ai_generated ?? 0, deepfake: scores.deepfake ?? 0, generator };
+  }
+
+
+  function prozent(value) {
+    return (value * 100).toLocaleString("de-DE", { maximumFractionDigits: value < 0.1 ? 1 : 0 }) + " %";
+  }
+
+
+  function showHiveResult(result, res) {
+    const stufe = res.ai >= HIVE_GRENZE_HOCH ? "hoch" : res.ai >= HIVE_GRENZE_MITTEL ? "mittel" : "niedrig";
+    let text = `KI-generiert: ${prozent(res.ai)} · Deepfake: ${prozent(res.deepfake)}`;
+
+    if (res.ai >= HIVE_GRENZE_MITTEL && res.generator) {
+      text += ` · wahrscheinlich: ${res.generator.name} (${prozent(res.generator.value)})`;
+    }
+
+    result.className = "mh-hive-result mh-hive-" + stufe;
+    result.textContent = text;
+  }
+
+
+  async function runHiveCheck(img, button, result) {
+    const key = getHiveKey();
+
+    if (!key) {
+      result.className = "mh-hive-result mh-hive-err";
+      result.replaceChildren("Kein API-Key hinterlegt – ",
+        h("a", { href: SETTINGS_URL + "&tab=hive", target: "_blank" }, "in den Melde-Helfer-Einstellungen eintragen"), ".");
+      return;
+    }
+
+    if (!isReportedFoto(img)) {
+      result.className = "mh-hive-result mh-hive-err";
+      result.textContent = "Kein gemeldetes Foto – Prüfung abgebrochen.";
+      return;
+    }
+
+    button.disabled = true;
+    result.className = "mh-hive-result";
+    result.textContent = "Prüfe …";
+
+    try {
+      const base64 = await loadImageBase64(img.src);
+      const data = await hiveRequest(key, base64);
+      showHiveResult(result, parseHiveResult(data));
+      button.textContent = "🤖 Erneut prüfen";
+    } catch (e) {
+      result.className = "mh-hive-result mh-hive-err";
+      result.textContent = e.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+
+  /**
+   * Der Link „Google“ (Bildersuche) im Abschnitt des Fotos.
+   */
+  function findGoogleLink(img) {
+    let node = img.parentElement;
+    for (let i = 0; node && i < 4; i += 1, node = node.parentElement) {
+      const link = Array.from(node.querySelectorAll("a")).find(a => normalizeSpaces(a.textContent).toLowerCase() === "google");
+      if (link) return link;
+    }
+    return null;
+  }
+
+
+  /**
+   * Öffentliche Bildadresse aus dem Google-Link (erster Parameter mit http…),
+   * sonst die Adresse des Fotos selbst.
+   */
+  function getSearchImageUrl(img, googleLink) {
+    if (googleLink) {
+      try {
+        const url = new URL(googleLink.href, window.location.href);
+        for (const value of url.searchParams.values()) {
+          if (/^https?:\/\//i.test(value)) return value;
+        }
+      } catch (e) {
+        // ungültiger Link – Fallback unten
+      }
+    }
+    return new URL(img.src, window.location.href).href;
+  }
+
+
+  function openImageSearch(img, googleLink) {
+    const imageUrl = getSearchImageUrl(img, googleLink);
+    BILDSUCHE.forEach(engine => GM_openInTab(engine.url(imageUrl), { active: false, insert: true }));
+    showToast(`Bildersuche in ${BILDSUCHE.length} Tabs geöffnet: ${BILDSUCHE.map(e => e.name).join(", ")}.`);
+  }
+
+
+  function injectFotoTools() {
+    document.querySelectorAll(FOTO_SELECTOR).forEach(img => {
+      if (img.dataset.mhFotoTools || !isReportedFoto(img)) return;
+      img.dataset.mhFotoTools = "1";
+
+      const result = h("span", { class: "mh-hive-result" });
+      const button = createButton("🤖 KI-Prüfung (Hive)", () => runHiveCheck(img, button, result));
+      img.insertAdjacentElement("afterend", h("div", { class: "mh-hive" }, button, result));
+
+      const googleLink = findGoogleLink(img);
+      const sbiLink = h("a", {
+        href: "#",
+        class: googleLink ? googleLink.className : "",
+        title: "Bildersuche in mehreren Suchmaschinen (neue Tabs)",
+        onclick: e => { e.preventDefault(); openImageSearch(img, googleLink); }
+      }, "Search by Image");
+
+      if (googleLink) googleLink.insertAdjacentElement("afterend", h("span", {}, " | ", sbiLink));
+      else img.insertAdjacentElement("beforebegin", h("div", {}, sbiLink));
+    });
+  }
+
+
+  /**
+   * ============================================================
    * 13. Listener
    * ============================================================
    */
@@ -2056,7 +2312,8 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
     { key: "ems", label: "EMS", icon: "📧", reset: ["ems"], render: renderEmsTab },
     { key: "teams", label: "Teamleiter", icon: "👥", reset: ["teams"], render: renderTeamsTab },
     { key: "kommentare", label: "Kommentar", icon: "📄", reset: ["kommentare", "festeTexte"], render: renderKommentarTab },
-    { key: "verwarnungen", label: "Verwarnung", icon: "⚠️", reset: ["verwarnungen"], render: renderVerwarnungTab }
+    { key: "verwarnungen", label: "Verwarnung", icon: "⚠️", reset: ["verwarnungen"], render: renderVerwarnungTab },
+    { key: "hive", label: "KI-Prüfung", icon: "🤖", reset: [], render: renderHiveTab }
   ];
 
   const settingsWaitStart = Date.now();
@@ -2118,6 +2375,8 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
     document.title = "Melde-Helfer – Einstellungen";
     content.innerHTML = "";
 
+    const urlTab = new URL(window.location.href).searchParams.get("tab");
+    if (SETTINGS_TABS.some(t => t.key === urlTab)) sessionSet("mhSettingsTab", urlTab);
     const active = sessionGet("mhSettingsTab") || SETTINGS_TABS[0].key;
     const ul = h("ul", { id: "tabs" });
 
@@ -2160,7 +2419,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
       h("div", { class: "memberWrapper", style: { marginTop: "10px" } },
         h("h3", {}, `${tab.icon} Melde-Helfer – ${tab.label}`),
         h("div", { class: "mh-toolbar" },
-          h("input", {
+          tab.reset.length === 0 ? null : h("input", {
             type: "button",
             value: "🛠️ Standard wiederherstellen",
             title: "Setzt nur diesen Tab auf den Auslieferungszustand zurück.",
@@ -2405,6 +2664,51 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
         })
       ]
     }, rerender);
+  }
+
+
+  /* ---------- KI-Prüfung (Hive) ---------- */
+
+
+  function renderHiveTab(body) {
+    const input = h("input", {
+      type: "password",
+      class: "mh-grow",
+      value: getHiveKey(),
+      placeholder: "Dein eigener Hive API-Key",
+      autocomplete: "off",
+      spellcheck: false,
+      style: { width: "420px" },
+      oninput: e => {
+        GM_setValue(HIVE_KEY_STORE, e.target.value.trim());
+        persistSoon();
+      }
+    });
+
+    const toggle = h("label", { style: { marginLeft: "10px", cursor: "pointer" } },
+      h("input", { type: "checkbox", onchange: e => { input.type = e.target.checked ? "text" : "password"; } }),
+      " anzeigen");
+
+    body.append(
+      hint("Unter jedem gemeldeten Profilfoto gibt es den Button „🤖 KI-Prüfung (Hive)“. Er prüft, ob das Foto "
+        + "KI-generiert oder ein Deepfake ist. Geprüft wird nur auf Knopfdruck und nur das gemeldete Foto."),
+      hint("Jede Person braucht ihren eigenen API-Key von Hive (thehive.ai → Projekt → API Keys). Der Schlüssel "
+        + "wird nur in deinem Browser (Tampermonkey) gespeichert und nur an api.thehive.ai gesendet. "
+        + "Jede Prüfung verbraucht Kontingent deines Hive-Kontos."),
+      h("div", { style: { margin: "10px 0" } },
+        h("b", {}, "API-Key: "), input, toggle,
+        h("input", {
+          type: "button",
+          value: "Löschen",
+          style: { marginLeft: "10px" },
+          onclick: () => {
+            GM_setValue(HIVE_KEY_STORE, "");
+            input.value = "";
+            persist();
+          }
+        })
+      )
+    );
   }
 
 
@@ -3075,6 +3379,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
     updateTheme();
     injectNaviLink();
     maybeRenderSettings();
+    injectFotoTools();
 
     const bewertenTextarea = getBewertenCommentField();
     if (!bewertenTextarea) return;

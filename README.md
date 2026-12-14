@@ -8,6 +8,10 @@ Tampermonkey-Skript für das Knuddels-Meldesystem. Läuft zusätzlich zu
 - Verwarntexte je Verstoß (kopieren per Klick)
 - Button „/macro warn“: kopiert `/macro warn:Nick|Adminkommentar|Verwarntext`
 - Team-Auswahl für „Weiterleiten an Nicks“ / „Übergabe an Nicks“
+- Profilfoto-Meldungen: Button „🤖 KI-Prüfung (Hive)“ unter dem Foto
+  (erkennt KI-generierte Bilder und Deepfakes, nur auf Knopfdruck) und Link
+  „Search by Image“ neben „Google“ (Bildersuche in Google Lens, Bing, Yandex
+  und TinEye)
 - Eigene Einstellungsseite im Menü unter **Melde-Helfer**
 
 ## Installation
@@ -27,6 +31,18 @@ Im Meldesystem oben im Menü auf **Melde-Helfer** klicken. Dort lassen sich
 Verstöße, Sanktionen, EMS-Werte, Teamleiter, Kommentar- und Verwarntexte
 bearbeiten. Die Einstellungen liegen im Tampermonkey-Speicher und bleiben bei
 Updates erhalten.
+
+### KI-Prüfung (Hive)
+
+Für die KI-Prüfung braucht **jede Person ihren eigenen API-Key** von
+[Hive](https://thehive.ai) (Projekt → API Keys). Eintragen unter
+**Melde-Helfer → KI-Prüfung**. Der Schlüssel bleibt im eigenen Browser und
+wird nur an `api.thehive.ai` gesendet. Übertragen wird ausschließlich das
+gemeldete Foto, und nur nach Klick auf den Button. Jede Prüfung verbraucht
+Kontingent des eigenen Hive-Kontos.
+
+Falls Tampermonkey beim ersten Klick fragt, ob das Skript `api.thehive.ai`
+erreichen darf: mit „Immer erlauben“ bestätigen.
 
 ## Neue Version veröffentlichen
 
