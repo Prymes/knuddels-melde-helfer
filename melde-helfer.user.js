@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melde-Helfer (für Extended Admincall)
 // @namespace    http://ps.addins.net/
-// @version      3.1.0
+// @version      3.3.0
 // @description  AE-Helfer, Kommentargenerierung, Verwarntexte, Teamauswahl und KI-Prüfung von Profilfotos – läuft zusätzlich zu "Extended Admincall". Mit eigener Einstellungsseite.
 // @author       Prymes
 // @match        https://*.knuddels.de/ac/*
@@ -15,7 +15,9 @@
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @grant        GM_openInTab
+// @connect      plugin.hivemoderation.com
 // @connect      api.thehive.ai
+// @connect      photo.knuddels.de
 // ==/UserScript==
 
 /**
@@ -284,6 +286,30 @@
   ];
 
   /**
+   * "Meine Teams": Was der Helfer je Team anzeigt.
+   * - meldetypen: für welche Meldetypen das Team zuständig ist
+   * - kategorien: IDs der obersten Verstoß-Kategorien (siehe defaultVerstoesse)
+   * - tools:      "foto" = KI-Prüfung und Search by Image
+   * Ohne ausgewähltes Team wird alles angezeigt.
+   */
+  const DEFAULT_TEAM_FILTER = {
+    selected: [],
+    teams: [
+      { key: "admin", label: "Admin", meldetypen: MELDETYPEN.map(t => t.key), kategorien: ["d:/ALLGEMEIN", "d:/JUGENDSCHUTZ"], tools: ["makros"] },
+      { key: "aet", label: "AET", meldetypen: ["extrem"], kategorien: ["d:/AET", "d:/ALLGEMEIN"], tools: [] },
+      { key: "juschu", label: "JuSchu", meldetypen: ["jugend", "sexbel"], kategorien: ["d:/JUGENDSCHUTZ", "d:/ALLGEMEIN"], tools: [] },
+      { key: "profil", label: "Profil", meldetypen: ["profil", "profilbild", "fotokommentar"], kategorien: ["d:/PROFIL", "d:/ALLGEMEIN"], tools: ["foto"] },
+      { key: "spiele", label: "Spiele", meldetypen: ["spiel"], kategorien: ["d:/SPIELE"], tools: [] }
+    ]
+  };
+
+  const TEAM_TOOLS = [
+    { key: "foto", label: "KI-Prüfung (Hive) und Search by Image bei Profilfotos" },
+    { key: "makros", label: "„Makros“ von Extended Admincall (Wiedervorlage ist immer sichtbar)" }
+  ];
+
+
+  /**
    * Anzahl Verstöße (1 bis 20) – fest, für alle Meldetypen.
    */
   const AE_VERSTOSS_ZAHLEN = Array.from({ length: 20 }, (_, i) => String(i + 1));
@@ -519,7 +545,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
 
   const CONFIG_KEY = "meldeHelferConfig";
-  const SECTIONS = ["verstoesse", "sanktionen", "ems", "teams", "kommentare", "festeTexte", "verwarnungen"];
+  const SECTIONS = ["verstoesse", "sanktionen", "ems", "teams", "kommentare", "festeTexte", "verwarnungen", "teamFilter"];
 
 
   function uid() {
@@ -575,6 +601,39 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
    */
   function shownForType(types, typKey) {
     return !typKey || !types.length || types.includes(typKey);
+  }
+
+
+  /**
+   * Ausgewählte Teams ("Meine Teams").
+   */
+  function activeTeams() {
+    const tf = CONFIG.teamFilter || {};
+    return (tf.teams || []).filter(team => (tf.selected || []).includes(team.key));
+  }
+
+
+  /**
+   * Erlaubte oberste Verstoß-Kategorien (IDs) für einen Meldetyp:
+   * die der eigenen Teams, die für den Meldetyp zuständig sind – ist
+   * keins zuständig, die aller eigenen Teams. null = kein Filter.
+   */
+  function allowedCategories(typKey) {
+    const teams = activeTeams();
+    if (!teams.length) return null;
+
+    const zustaendig = teams.filter(team => (team.meldetypen || []).includes(typKey));
+    const quelle = zustaendig.length ? zustaendig : teams;
+    return new Set(quelle.flatMap(team => team.kategorien || []));
+  }
+
+
+  /**
+   * Werkzeug für die eigenen Teams freigegeben? Ohne Teams: immer.
+   */
+  function teamHasTool(tool) {
+    const teams = activeTeams();
+    return !teams.length || teams.some(team => (team.tools || []).includes(tool));
   }
 
 
@@ -639,6 +698,8 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
         }));
       case "festeTexte":
         return { ...DEFAULT_FESTE_TEXTE };
+      case "teamFilter":
+        return { ...JSON.parse(JSON.stringify(DEFAULT_TEAM_FILTER)), makrosMigriert: true };
       case "verwarnungen":
         return DEFAULT_VERWARNUNGEN.map(w => ({
           id: uid(),
@@ -682,6 +743,17 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
    *      wird zur Kommentar-Vorlage für "Extremistische Aussage / berechtigt".
    */
   function migrateConfig(cfg) {
+    // 3.3: Werkzeug "makros" für Admin (falls die Teams schon gespeichert waren)
+    const tf = cfg.teamFilter;
+    if (tf && Array.isArray(tf.teams) && !tf.makrosMigriert) {
+      const admin = tf.teams.find(team => team.key === "admin");
+      if (admin) {
+        admin.tools = admin.tools || [];
+        if (!admin.tools.includes("makros")) admin.tools.push("makros");
+      }
+      tf.makrosMigriert = true;
+    }
+
     const alterText = cfg.festeTexte && cfg.festeTexte.aeGenerator;
     if (alterText === undefined) return;
 
@@ -1009,6 +1081,13 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
     .mh-inline-checks label { display: inline-block; margin-right: 14px; cursor: pointer; }
     .mh-disabled { opacity: 0.5; }
     .mh-type-edit { padding-top: 2px; padding-bottom: 6px; font-size: 12px; }
+
+    /* Extended Admincall: „Verwarnung ▼“ und Foto Administration immer aus,
+       Makros nur mit Werkzeug "makros" – „Wiedervorlage“ bleibt (siehe 12b) */
+    #warningTexts .warningTexts, .mh-ea-hide { display: none !important; }
+    html.mh-no-makros #commonCommands,
+    html.mh-no-makros #verifyCommands,
+    html.mh-no-makros .mh-ea-makro { display: none !important; }
 
     .mh-hive { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
     .mh-hive-result { font-weight: bold; }
@@ -1556,13 +1635,14 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
   /**
    * Verstoßbaum für den Helfer (beliebig tief).
    */
-  function renderHelperTree(nodes, parent, helperMode, depth, typKey, inherited = []) {
+  function renderHelperTree(nodes, parent, helperMode, depth, typKey, inherited = [], allowed = null) {
     nodes.forEach(node => {
       const types = nodeTypes(node, inherited);
 
       if (isGroup(node)) {
         const content = createCollapsible(parent, node.label, depth === 0 ? "mh-cat" : "mh-cat mh-group");
-        if (!hasShownItem(node.children, typKey, types)) {
+        const teamOff = depth === 0 && allowed && !allowed.has(node.id);
+        if (teamOff || !hasShownItem(node.children, typKey, types)) {
           content.classList.add("mh-off-type");
           content.previousElementSibling.classList.add("mh-off-type");
         }
@@ -1608,7 +1688,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
       h("div", { class: "mh-title" }, isAEMeldung() ? "Melde-Helfer (AE)" : "Melde-Helfer")
     );
 
-    // Obere Zeile: Anzahl (immer) + EMS (nur bei AE)
+    // Obere Zeile: Anzahl + EMS-Kontrolle (bei allen Meldetypen)
     const countSelect = createSelect(`ae-count-${helperMode}`, AE_VERSTOSS_ZAHLEN);
     countSelect.value = "1";
     countSelect.style.minWidth = "120px";
@@ -1623,20 +1703,19 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
     );
     box.appendChild(topRow);
 
-    if (isAEMeldung()) {
-      const emsSelect = createSelect(`ae-ems-${helperMode}`, CONFIG.ems, "Bitte wählen");
-      emsSelect.style.minWidth = "220px";
+    const emsSelect = createSelect(`ae-ems-${helperMode}`, CONFIG.ems, "Bitte wählen");
+    emsSelect.style.minWidth = "220px";
 
-      topRow.appendChild(labeled("EMS-Kontrolle:", emsSelect));
+    topRow.appendChild(labeled("EMS-Kontrolle:", emsSelect));
 
-      if (getEMSDefaultValue() === "DURCHFÜHREN") {
-        box.appendChild(h("div", { class: "mh-warn" }, "DURCHFÜHREN"));
-      }
+    if (getEMSDefaultValue() === "DURCHFÜHREN") {
+      box.appendChild(h("div", { class: "mh-warn" }, "DURCHFÜHREN"));
     }
 
     // Verstoßauswahl (nur die zum Meldetyp passenden, außer "Alle anzeigen")
     const listWrap = h("div", { class: "mh-list", style: { maxHeight: "320px" } });
-    renderHelperTree(CONFIG.verstoesse, listWrap, helperMode, 0, getMeldetypKey());
+    const typKey = getMeldetypKey();
+    renderHelperTree(CONFIG.verstoesse, listWrap, helperMode, 0, typKey, [], allowedCategories(typKey));
 
     const showAll = h("label", {},
       h("input", {
@@ -1978,29 +2057,37 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
    *
    * Gilt nur für das gemeldete Foto (img mit mode=viewfoto).
    *
-   * KI-Prüfung: Nur auf Knopfdruck. Das Foto wird mit der Sitzung der
-   * Seite geladen und als Base64 an Hive geschickt – sonst nichts.
-   * Jede Person trägt ihren eigenen API-Key in den Einstellungen ein
+   * KI-Prüfung: Nur auf Knopfdruck. Das Foto in der Meldung ist zu klein,
+   * deshalb wird das Profilfoto in „very large“ geprüft:
+   *   1. Nick aus „Foto (von NICK)“ → Profil-ID (klein, Leerzeichen = "_-")
+   *   2. photo.knuddels.de/photos-profile.html?d=knuddels.de&id=ID laden
+   *   3. <img class="albumimage large"> → …-pro0l0p.jpg
+   *   4. "v" einsetzen → …-pro0vl0p.jpg und diese Adresse an Hive.
+   * Zuerst über die kostenlose Schnittstelle der Hive-Browsererweiterung
+   * (ohne Key, inoffiziell, stark begrenzt). Scheitert das und hat die
+   * Person einen eigenen API-Key eingetragen, über die offizielle API
    * (Tampermonkey-Speicher, nicht Teil der übrigen Konfiguration).
    *
    * Search by Image: Öffnet die Bildersuche mehrerer Suchmaschinen in
    * neuen Tabs (wie „All Search Engines“ im Add-on „Search by Image“).
-   * Die Bildadresse wird aus dem vorhandenen Google-Link übernommen.
+   * Gesucht wird mit demselben öffentlichen Profilfoto (very large).
    */
 
 
   const HIVE_KEY_STORE = "meldeHelferHiveApiKey";
   const HIVE_URL = "https://api.thehive.ai/api/v3/hive/ai-generated-and-deepfake-content-detection";
+  const HIVE_FREE_URL = "https://plugin.hivemoderation.com/api/v1/image/ai_detection";
   const HIVE_GRENZE_HOCH = 0.9;    // Empfehlung von Hive
   const HIVE_GRENZE_MITTEL = 0.5;
-  const HIVE_KEINE_GENERATOREN = new Set(["ai_generated", "not_ai_generated", "deepfake", "none", "inconclusive", "inconclusive_video"]);
+  const HIVE_KEINE_GENERATOREN = new Set(["ai_generated", "not_ai_generated", "deepfake", "none", "inconclusive", "inconclusive_video", "other_image_generators"]);
 
   const FOTO_SELECTOR = 'img[src*="mode=viewfoto"]';
 
   const BILDSUCHE = [
     { name: "Google Lens", url: u => "https://lens.google.com/uploadbyurl?url=" + encodeURIComponent(u) },
     { name: "Bing", url: u => "https://www.bing.com/images/search?view=detailv2&iss=sbi&form=SBIVSP&sbisrc=UrlPaste&q=imgurl:" + encodeURIComponent(u) },
-    { name: "Yandex", url: u => "https://yandex.com/images/search?rpt=imageview&url=" + encodeURIComponent(u) },
+    // Yandex erwartet die Adresse unkodiert und rpt=imageview dahinter
+    { name: "Yandex", url: u => "https://yandex.com/images/search?url=" + u + "&rpt=imageview" },
     { name: "TinEye", url: u => "https://tineye.com/search?url=" + encodeURIComponent(u) }
   ];
 
@@ -2023,32 +2110,152 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
   }
 
 
-  async function loadImageBase64(src) {
-    const res = await fetch(src, { credentials: "include" });
-    if (!res.ok) throw new Error(`Foto konnte nicht geladen werden (HTTP ${res.status}).`);
+  const PHOTO_HOST = "https://photo.knuddels.de/";
 
-    const blob = await res.blob();
-    if (!blob.type.startsWith("image/")) throw new Error("Die Foto-Adresse liefert kein Bild (evtl. abgemeldet?).");
 
+  function gmGet(url, responseType) {
     return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
-      reader.onerror = () => reject(new Error("Foto konnte nicht gelesen werden."));
-      reader.readAsDataURL(blob);
+      GM_xmlhttpRequest({
+        method: "GET",
+        url,
+        responseType,
+        timeout: 30000,
+        onload: r => (r.status >= 200 && r.status < 300 ? resolve(r) : reject(new Error(`HTTP ${r.status} bei ${url}`))),
+        onerror: () => reject(new Error("photo.knuddels.de ist nicht erreichbar.")),
+        ontimeout: () => reject(new Error("photo.knuddels.de antwortet nicht."))
+      });
     });
   }
 
 
-  function hiveErrorText(status, data) {
+  /**
+   * Nick zum gemeldeten Foto: „Foto (von NICK)“ im Abschnitt des Fotos,
+   * sonst „Nickname : NICK“, sonst die/der Gemeldete.
+   */
+  function getFotoNick(img) {
+    let node = img.parentElement;
+    for (let i = 0; node && i < 6; i += 1, node = node.parentElement) {
+      const text = node.innerText || node.textContent || "";
+      const von = text.match(/Foto\s*\(von\s+([^)\n]+)\)/i);
+      if (von) return normalizeSpaces(von[1]);
+      const nick = text.match(/Nickname\s*:\s*([^\n]+)/i);
+      if (nick) return normalizeSpaces(nick[1]);
+    }
+    return getGemeldetenNick();
+  }
+
+
+  /**
+   * Profil-ID für photo.knuddels.de: klein geschrieben, Leerzeichen = "_-".
+   */
+  function nickToPhotoId(nick) {
+    return encodeURIComponent(normalizeSpaces(nick).toLowerCase().replace(/ /g, "_-"));
+  }
+
+
+  /**
+   * Adresse des Profilfotos in „very large“ (…-pro0vl0p.jpg).
+   */
+  async function findProfilePhotoUrl(nick) {
+    const profileUrl = `${PHOTO_HOST}photos-profile.html?d=knuddels.de&id=${nickToPhotoId(nick)}`;
+    const res = await gmGet(profileUrl);
+    const doc = new DOMParser().parseFromString(res.responseText, "text/html");
+    const img = doc.querySelector("img.albumimage.large") || doc.querySelector("img.albumimage");
+    const src = img && img.getAttribute("src");
+
+    if (!src) throw new Error(`Kein Profilfoto gefunden für „${nick}“ (${profileUrl}).`);
+
+    const url = new URL(src, profileUrl);
+    url.search = "";
+    url.pathname = url.pathname.replace(/-pro(\d+)l(\d+)p\./, "-pro$1vl$2p.");
+
+    if (url.origin + "/" !== PHOTO_HOST) throw new Error("Unerwartete Foto-Adresse – Prüfung abgebrochen.");
+    return url.href;
+  }
+
+
+  /**
+   * Lädt das Foto und gibt es als Base64 (ohne "data:"-Präfix) zurück.
+   * Über arraybuffer statt blob – unter Firefox zuverlässiger.
+   */
+  async function loadImageBase64(url) {
+    const res = await gmGet(url, "arraybuffer");
+    const bytes = new Uint8Array(res.response || []);
+    if (bytes.length < 4 || !(bytes[0] === 0xFF && bytes[1] === 0xD8) && !(bytes[0] === 0x89 && bytes[1] === 0x50)) {
+      throw new Error("Die Foto-Adresse liefert kein Bild.");
+    }
+
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+  }
+
+
+  /**
+   * Kostenlose Schnittstelle (wie die Hive-Browsererweiterung):
+   * multipart mit request_id und url, kein API-Key.
+   */
+  function hiveFreeRequest(fotoUrl) {
+    const form = new FormData();
+    form.append("request_id", crypto.randomUUID());
+    form.append("url", fotoUrl);
+
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "POST",
+        url: HIVE_FREE_URL,
+        data: form,
+        timeout: 60000,
+        anonymous: true,
+        onload: r => {
+          let data = null;
+          try { data = JSON.parse(r.responseText); } catch (e) { /* bleibt null */ }
+
+          if (r.status >= 200 && r.status < 300 && data) {
+            resolve(data);
+            return;
+          }
+          const err = new Error(r.status === 429
+            ? "Kostenlose Hive-Prüfung gerade ausgelastet (zu viele Anfragen) – bitte etwas später erneut versuchen."
+            : hiveErrorText(r.status, data, r.responseText));
+          err.hiveStatus = r.status;
+          reject(err);
+        },
+        onerror: () => reject(new Error("Hive ist nicht erreichbar.")),
+        ontimeout: () => reject(new Error("Hive antwortet nicht (Zeitüberschreitung)."))
+      });
+    });
+  }
+
+
+  function hiveErrorText(status, data, raw) {
     if (status === 401 || status === 403) return "API-Key ungültig oder abgelaufen – bitte in den Melde-Helfer-Einstellungen prüfen.";
     if (status === 402) return "Hive-Kontingent aufgebraucht.";
     if (status === 429) return "Zu viele Anfragen an Hive – bitte kurz warten.";
-    const msg = data && (data.message || data.error);
+    let msg = data && (data.message || data.error || data.detail);
+    if (msg && typeof msg !== "string") msg = JSON.stringify(msg);
+    if (!msg && raw) msg = String(raw).slice(0, 200);
     return `Fehler von Hive (HTTP ${status})${msg ? ": " + msg : ""}`;
   }
 
 
-  function hiveRequest(key, base64) {
+  /**
+   * Offizielle API: zuerst über die öffentliche Adresse
+   * (Hive lädt das Bild selbst), bei Fehler als Upload (Base64).
+   */
+  async function hiveCheckPhoto(key, fotoUrl) {
+    try {
+      return await hiveRequest(key, { media_url: fotoUrl });
+    } catch (e) {
+      if (e.hiveStatus !== 400 && e.hiveStatus !== 422) throw e;
+      return hiveRequest(key, { media_base64: await loadImageBase64(fotoUrl) });
+    }
+  }
+
+
+  function hiveRequest(key, media) {
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
         method: "POST",
@@ -2058,15 +2265,20 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
           "Content-Type": "application/json",
           Accept: "application/json"
         },
-        data: JSON.stringify({ input: [{ media_base64: base64 }] }),
+        data: JSON.stringify({ input: [media] }),
         timeout: 60000,
         anonymous: true,
         onload: r => {
           let data = null;
           try { data = JSON.parse(r.responseText); } catch (e) { /* bleibt null */ }
 
-          if (r.status >= 200 && r.status < 300 && data) resolve(data);
-          else reject(new Error(hiveErrorText(r.status, data)));
+          if (r.status >= 200 && r.status < 300 && data) {
+            resolve(data);
+            return;
+          }
+          const err = new Error(hiveErrorText(r.status, data, r.responseText));
+          err.hiveStatus = r.status;
+          reject(err);
         },
         onerror: () => reject(new Error("Hive ist nicht erreichbar.")),
         ontimeout: () => reject(new Error("Hive antwortet nicht (Zeitüberschreitung)."))
@@ -2079,7 +2291,9 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
    * { ai, deepfake, generator } aus der Hive-Antwort.
    */
   function parseHiveResult(data) {
-    const classes = data && data.output && data.output[0] && data.output[0].classes;
+    // offizielle API: output[0].classes – kostenlose Schnittstelle: data.classes
+    const classes = (data && data.output && data.output[0] && data.output[0].classes)
+      || (data && data.data && data.data.classes);
     if (!Array.isArray(classes)) throw new Error("Unerwartete Antwort von Hive.");
 
     const scores = {};
@@ -2091,7 +2305,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
       if (!generator || value > generator.value) generator = { name, value };
     });
 
-    return { ai: scores.ai_generated ?? 0, deepfake: scores.deepfake ?? 0, generator };
+    return { ai: scores.ai_generated ?? 0, deepfake: scores.deepfake, generator };
   }
 
 
@@ -2102,7 +2316,8 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
   function showHiveResult(result, res) {
     const stufe = res.ai >= HIVE_GRENZE_HOCH ? "hoch" : res.ai >= HIVE_GRENZE_MITTEL ? "mittel" : "niedrig";
-    let text = `KI-generiert: ${prozent(res.ai)} · Deepfake: ${prozent(res.deepfake)}`;
+    let text = `KI-generiert: ${prozent(res.ai)}`;
+    if (res.deepfake !== undefined) text += ` · Deepfake: ${prozent(res.deepfake)}`;
 
     if (res.ai >= HIVE_GRENZE_MITTEL && res.generator) {
       text += ` · wahrscheinlich: ${res.generator.name} (${prozent(res.generator.value)})`;
@@ -2116,13 +2331,6 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
   async function runHiveCheck(img, button, result) {
     const key = getHiveKey();
 
-    if (!key) {
-      result.className = "mh-hive-result mh-hive-err";
-      result.replaceChildren("Kein API-Key hinterlegt – ",
-        h("a", { href: SETTINGS_URL + "&tab=hive", target: "_blank" }, "in den Melde-Helfer-Einstellungen eintragen"), ".");
-      return;
-    }
-
     if (!isReportedFoto(img)) {
       result.className = "mh-hive-result mh-hive-err";
       result.textContent = "Kein gemeldetes Foto – Prüfung abgebrochen.";
@@ -2134,9 +2342,22 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
     result.textContent = "Prüfe …";
 
     try {
-      const base64 = await loadImageBase64(img.src);
-      const data = await hiveRequest(key, base64);
+      const nick = getFotoNick(img);
+      result.textContent = `Suche Profilfoto von „${nick}“ …`;
+      const fotoUrl = await findProfilePhotoUrl(nick);
+
+      result.textContent = "Prüfe …";
+      let data;
+      try {
+        data = await hiveFreeRequest(fotoUrl);
+      } catch (freeErr) {
+        // Ausweichweg: offizielle API mit eigenem Key (falls eingetragen)
+        if (!key) throw freeErr;
+        result.textContent = "Prüfe über eigenen API-Key …";
+        data = await hiveCheckPhoto(key, fotoUrl);
+      }
       showHiveResult(result, parseHiveResult(data));
+      result.append(" · ", h("a", { href: fotoUrl, target: "_blank", title: fotoUrl }, "geprüftes Bild"));
       button.textContent = "🤖 Erneut prüfen";
     } catch (e) {
       result.className = "mh-hive-result mh-hive-err";
@@ -2161,32 +2382,26 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
 
   /**
-   * Öffentliche Bildadresse aus dem Google-Link (erster Parameter mit http…),
-   * sonst die Adresse des Fotos selbst.
+   * Bildersuche mit dem öffentlichen Profilfoto in „very large“
+   * (photo.knuddels.de) – nicht mit dem Bild aus dem Meldesystem.
    */
-  function getSearchImageUrl(img, googleLink) {
-    if (googleLink) {
-      try {
-        const url = new URL(googleLink.href, window.location.href);
-        for (const value of url.searchParams.values()) {
-          if (/^https?:\/\//i.test(value)) return value;
-        }
-      } catch (e) {
-        // ungültiger Link – Fallback unten
-      }
+  async function openImageSearch(img) {
+    const nick = getFotoNick(img);
+    showToast(`Suche Profilfoto von „${nick}“ …`, null, 2500);
+
+    try {
+      const imageUrl = await findProfilePhotoUrl(nick);
+      BILDSUCHE.forEach(engine => GM_openInTab(engine.url(imageUrl), { active: false, insert: true }));
+      showToast(`Bildersuche in ${BILDSUCHE.length} Tabs geöffnet: ${BILDSUCHE.map(e => e.name).join(", ")}.`, imageUrl);
+    } catch (e) {
+      showToast("Bildersuche nicht möglich: " + e.message, null, 8000);
     }
-    return new URL(img.src, window.location.href).href;
-  }
-
-
-  function openImageSearch(img, googleLink) {
-    const imageUrl = getSearchImageUrl(img, googleLink);
-    BILDSUCHE.forEach(engine => GM_openInTab(engine.url(imageUrl), { active: false, insert: true }));
-    showToast(`Bildersuche in ${BILDSUCHE.length} Tabs geöffnet: ${BILDSUCHE.map(e => e.name).join(", ")}.`);
   }
 
 
   function injectFotoTools() {
+    if (!teamHasTool("foto")) return;
+
     document.querySelectorAll(FOTO_SELECTOR).forEach(img => {
       if (img.dataset.mhFotoTools || !isReportedFoto(img)) return;
       img.dataset.mhFotoTools = "1";
@@ -2200,11 +2415,59 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
         href: "#",
         class: googleLink ? googleLink.className : "",
         title: "Bildersuche in mehreren Suchmaschinen (neue Tabs)",
-        onclick: e => { e.preventDefault(); openImageSearch(img, googleLink); }
+        onclick: e => { e.preventDefault(); openImageSearch(img); }
       }, "Search by Image");
 
       if (googleLink) googleLink.insertAdjacentElement("afterend", h("span", {}, " | ", sbiLink));
       else img.insertAdjacentElement("beforebegin", h("div", {}, sbiLink));
+    });
+  }
+
+
+  /**
+   * ============================================================
+   * 12b. Anpassungen an Extended Admincall
+   * ============================================================
+   *
+   * - „Foto Administration:“ wird immer ausgeblendet.
+   * - Im Bereich „Makros:“ wird der Button „Verwarnung ▼“ immer ausgeblendet.
+   * - Die übrigen Makros nur mit Werkzeug „makros“ (Standard: Team Admin,
+   *   ohne Teamauswahl immer). „Wiedervorlage“ bleibt immer sichtbar.
+   */
+
+
+  /**
+   * Aufbau bei Extended Admincall (modifyLayout):
+   *   <b>Makros:</b>
+   *     #commonCommands   Bot, Scammer, NAGB, VKN, Paar, Provo, SREL
+   *     .profileCommands  FT, Scam (#ftCommand)
+   *     #verifyCommands   TY, VSL, FAKE
+   *     #warningTexts     4× „Verwarnung ▼“ (.warningTexts) + #setReminder (Wiedervorlage)
+   *   <b>Foto Administration:</b>
+   *     .profileCommands  n. erkennbar (#recognizable), n. selbst, AGB, KI
+   *
+   * Ausgeblendet wird per CSS (!important, siehe STYLES), weil Extended
+   * Admincall die Blöcke je nach Meldetyp selbst mit .show()/.hide() schaltet.
+   * Klassennamen werden hier nicht zum Suchen benutzt („profileCOmmands“ vs.
+   * „profileCommands“ – im Quirks-Modus wären die gleich).
+   */
+  function markElement(el, cls) {
+    if (el && !el.classList.contains(cls)) el.classList.add(cls);
+  }
+
+
+  function applyExtendedAdmincallTweaks() {
+    document.documentElement.classList.toggle("mh-no-makros", !teamHasTool("makros"));
+
+    // FT/Scam-Block bei den Makros
+    const ft = document.getElementById("ftCommand");
+    markElement(ft && ft.parentElement, "mh-ea-makro");
+
+    // Foto Administration: Beschriftung und Buttons
+    const foto = document.getElementById("recognizable");
+    markElement(foto && foto.parentElement, "mh-ea-hide");
+    document.querySelectorAll("b").forEach(b => {
+      if (normalizeSpaces(b.textContent) === "Foto Administration:") markElement(b.parentElement, "mh-ea-hide");
     });
   }
 
@@ -2307,6 +2570,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
 
   const SETTINGS_TABS = [
+    { key: "meineTeams", label: "Meine Teams", icon: "🧩", reset: ["teamFilter"], render: renderMeineTeamsTab },
     { key: "verstoesse", label: "Verstöße", icon: "🚫", reset: ["verstoesse"], render: renderVerstoesseTab },
     { key: "sanktionen", label: "Sanktionen", icon: "⛔", reset: ["sanktionen"], render: renderSanktionenTab },
     { key: "ems", label: "EMS", icon: "📧", reset: ["ems"], render: renderEmsTab },
@@ -2667,6 +2931,80 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
   }
 
 
+  /* ---------- Meine Teams ---------- */
+
+
+  /**
+   * Checkbox, die einen Schlüssel in einer Liste an-/abhakt.
+   */
+  function listCheckbox(list, key, label, rerender) {
+    return h("label", {},
+      h("input", {
+        type: "checkbox",
+        checked: list.includes(key),
+        onchange: e => {
+          const i = list.indexOf(key);
+          if (i >= 0) list.splice(i, 1);
+          if (e.target.checked) list.push(key);
+          persist();
+          rerender();
+        }
+      }),
+      " " + label
+    );
+  }
+
+
+  function renderMeineTeamsTab(body, rerender) {
+    const tf = CONFIG.teamFilter;
+    tf.selected = tf.selected || [];
+
+    const kategorien = CONFIG.verstoesse.filter(isGroup);
+
+    body.append(
+      hint("Hake an, in welchen Teams du bist. Der Helfer zeigt dann nur die Verstoß-Kategorien deiner Teams, "
+        + "die für den Meldetyp der Meldung zuständig sind (ist keins zuständig: die aller deiner Teams). "
+        + "„Alle Verstöße anzeigen“ zeigt weiterhin alles. Ohne angehaktes Team wird alles angezeigt."),
+      h("div", { class: "mh-subtitle", style: { marginTop: "0" } }, "Ich bin in diesen Teams"),
+      h("div", { class: "mh-inline-checks" },
+        tf.teams.map(team => listCheckbox(tf.selected, team.key, team.label, rerender))
+      ),
+      h("div", { class: "mh-subtitle" }, "Zuordnung je Team")
+    );
+
+    tf.teams.forEach(team => {
+      team.meldetypen = team.meldetypen || [];
+      team.kategorien = team.kategorien || [];
+      team.tools = team.tools || [];
+
+      const katNamen = kategorien.filter(k => team.kategorien.includes(k.id)).map(k => k.label);
+
+      body.appendChild(textCard({
+        key: "team:" + team.key,
+        title: team.label,
+        summary: [
+          tf.selected.includes(team.key) ? "ausgewählt" : null,
+          `${team.meldetypen.length} Meldetypen`,
+          katNamen.length ? katNamen.join(", ") : "keine Kategorien"
+        ].filter(Boolean).join("  ·  "),
+        body: () => [
+          h("div", { class: "mh-small-title" }, "Zuständig für Meldetypen:"),
+          h("div", { class: "mh-inline-checks" },
+            MELDETYPEN.map(typ => listCheckbox(team.meldetypen, typ.key, typ.label, rerender))),
+          h("div", { class: "mh-small-title" }, "Verstoß-Kategorien im Helfer:"),
+          kategorien.length
+            ? h("div", { class: "mh-inline-checks" },
+              kategorien.map(k => listCheckbox(team.kategorien, k.id, k.label, rerender)))
+            : hint("Keine Kategorien vorhanden (Tab Verstöße)."),
+          h("div", { class: "mh-small-title" }, "Werkzeuge:"),
+          h("div", { class: "mh-inline-checks" },
+            TEAM_TOOLS.map(tool => listCheckbox(team.tools, tool.key, tool.label, rerender)))
+        ]
+      }, rerender));
+    });
+  }
+
+
   /* ---------- KI-Prüfung (Hive) ---------- */
 
 
@@ -2675,7 +3013,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
       type: "password",
       class: "mh-grow",
       value: getHiveKey(),
-      placeholder: "Dein eigener Hive API-Key",
+      placeholder: "Optional: dein eigener Hive API-Key",
       autocomplete: "off",
       spellcheck: false,
       style: { width: "420px" },
@@ -2691,10 +3029,13 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
     body.append(
       hint("Unter jedem gemeldeten Profilfoto gibt es den Button „🤖 KI-Prüfung (Hive)“. Er prüft, ob das Foto "
-        + "KI-generiert oder ein Deepfake ist. Geprüft wird nur auf Knopfdruck und nur das gemeldete Foto."),
-      hint("Jede Person braucht ihren eigenen API-Key von Hive (thehive.ai → Projekt → API Keys). Der Schlüssel "
-        + "wird nur in deinem Browser (Tampermonkey) gespeichert und nur an api.thehive.ai gesendet. "
-        + "Jede Prüfung verbraucht Kontingent deines Hive-Kontos."),
+        + "KI-generiert oder ein Deepfake ist. Geprüft wird nur auf Knopfdruck – und zwar das aktuelle Profilfoto "
+        + "der Person in voller Größe (von photo.knuddels.de), weil das Foto in der Meldung zu klein ist."),
+      hint("Ohne API-Key wird die kostenlose Schnittstelle der Hive-Browsererweiterung genutzt. Sie ist inoffiziell "
+        + "und stark begrenzt – bei vielen Prüfungen kurz hintereinander kommt „zu viele Anfragen“."),
+      hint("Optional: Mit einem eigenen API-Key von Hive (thehive.ai → Projekt → API Keys) wird bei einem Fehler der "
+        + "kostenlosen Schnittstelle über die offizielle API geprüft – das verbraucht Kontingent deines Hive-Kontos. "
+        + "Der Schlüssel wird nur in deinem Browser (Tampermonkey) gespeichert und nur an api.thehive.ai gesendet."),
       h("div", { style: { margin: "10px 0" } },
         h("b", {}, "API-Key: "), input, toggle,
         h("input", {
@@ -3380,6 +3721,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
     injectNaviLink();
     maybeRenderSettings();
     injectFotoTools();
+    if (!isMeldeHelferSettingsPage()) applyExtendedAdmincallTweaks();
 
     const bewertenTextarea = getBewertenCommentField();
     if (!bewertenTextarea) return;

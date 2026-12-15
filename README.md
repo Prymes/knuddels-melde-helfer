@@ -9,9 +9,15 @@ Tampermonkey-Skript für das Knuddels-Meldesystem. Läuft zusätzlich zu
 - Button „/macro warn“: kopiert `/macro warn:Nick|Adminkommentar|Verwarntext`
 - Team-Auswahl für „Weiterleiten an Nicks“ / „Übergabe an Nicks“
 - Profilfoto-Meldungen: Button „🤖 KI-Prüfung (Hive)“ unter dem Foto
-  (erkennt KI-generierte Bilder und Deepfakes, nur auf Knopfdruck) und Link
+  (erkennt KI-generierte Bilder, nur auf Knopfdruck) und Link
   „Search by Image“ neben „Google“ (Bildersuche in Google Lens, Bing, Yandex
-  und TinEye)
+  und TinEye). Beides nutzt das aktuelle Profilfoto in voller Größe von
+  photo.knuddels.de.
+- Teamauswahl („Meine Teams“: Admin, AET, JuSchu, Profil, Spiele): Der Helfer
+  zeigt nur die Verstoß-Kategorien und Werkzeuge der eigenen Teams
+- Anpassungen an Extended Admincall: „Foto Administration“ und der Makro-Button
+  „Verwarnung“ werden ausgeblendet, die übrigen Makros (außer „Wiedervorlage“)
+  nur mit Team Admin angezeigt
 - Eigene Einstellungsseite im Menü unter **Melde-Helfer**
 
 ## Installation
@@ -34,14 +40,22 @@ Updates erhalten.
 
 ### KI-Prüfung (Hive)
 
-Für die KI-Prüfung braucht **jede Person ihren eigenen API-Key** von
-[Hive](https://thehive.ai) (Projekt → API Keys). Eintragen unter
-**Melde-Helfer → KI-Prüfung**. Der Schlüssel bleibt im eigenen Browser und
-wird nur an `api.thehive.ai` gesendet. Übertragen wird ausschließlich das
-gemeldete Foto, und nur nach Klick auf den Button. Jede Prüfung verbraucht
-Kontingent des eigenen Hive-Kontos.
+Die KI-Prüfung funktioniert **ohne API-Key**: Sie nutzt die kostenlose
+Schnittstelle der Hive-Browsererweiterung. Diese ist inoffiziell und stark
+begrenzt – bei vielen Prüfungen kurz hintereinander meldet sie „zu viele
+Anfragen“, dann etwas später erneut prüfen.
 
-Falls Tampermonkey beim ersten Klick fragt, ob das Skript `api.thehive.ai`
+Übertragen wird ausschließlich die Adresse des Profilfotos der gemeldeten
+Person, und nur nach Klick auf den Button.
+
+Optional kann jede Person unter **Melde-Helfer → KI-Prüfung** einen
+**eigenen API-Key** von [Hive](https://thehive.ai) (Projekt → API Keys)
+eintragen. Er wird nur genutzt, wenn die kostenlose Prüfung fehlschlägt, und
+verbraucht dann Kontingent des eigenen Hive-Kontos. Der Schlüssel bleibt im
+eigenen Browser und wird nur an `api.thehive.ai` gesendet.
+
+Falls Tampermonkey beim ersten Klick fragt, ob das Skript
+`photo.knuddels.de`, `plugin.hivemoderation.com` oder `api.thehive.ai`
 erreichen darf: mit „Immer erlauben“ bestätigen.
 
 ## Neue Version veröffentlichen
