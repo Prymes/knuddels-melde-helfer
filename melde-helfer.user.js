@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melde-Helfer (für Extended Admincall)
 // @namespace    http://ps.addins.net/
-// @version      3.3.0
+// @version      3.3.1
 // @description  AE-Helfer, Kommentargenerierung, Verwarntexte, Teamauswahl und KI-Prüfung von Profilfotos – läuft zusätzlich zu "Extended Admincall". Mit eigener Einstellungsseite.
 // @author       Prymes
 // @match        https://*.knuddels.de/ac/*
@@ -2085,7 +2085,6 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
   const BILDSUCHE = [
     { name: "Google Lens", url: u => "https://lens.google.com/uploadbyurl?url=" + encodeURIComponent(u) },
-    { name: "Bing", url: u => "https://www.bing.com/images/search?view=detailv2&iss=sbi&form=SBIVSP&sbisrc=UrlPaste&q=imgurl:" + encodeURIComponent(u) },
     // Yandex erwartet die Adresse unkodiert und rpt=imageview dahinter
     { name: "Yandex", url: u => "https://yandex.com/images/search?url=" + u + "&rpt=imageview" },
     { name: "TinEye", url: u => "https://tineye.com/search?url=" + encodeURIComponent(u) }
@@ -2418,7 +2417,8 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
         onclick: e => { e.preventDefault(); openImageSearch(img); }
       }, "Search by Image");
 
-      if (googleLink) googleLink.insertAdjacentElement("afterend", h("span", {}, " | ", sbiLink));
+      // Der Google-Link wird durch „Search by Image“ ersetzt
+      if (googleLink) googleLink.replaceWith(sbiLink);
       else img.insertAdjacentElement("beforebegin", h("div", {}, sbiLink));
     });
   }
