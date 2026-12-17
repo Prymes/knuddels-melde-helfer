@@ -10,9 +10,13 @@ Tampermonkey-Skript für das Knuddels-Meldesystem. Läuft zusätzlich zu
 - Team-Auswahl für „Weiterleiten an Nicks“ / „Übergabe an Nicks“
 - Profilfoto-Meldungen: Button „🤖 KI-Prüfung (Hive)“ unter dem Foto
   (erkennt KI-generierte Bilder, nur auf Knopfdruck) und Link
-  „Search by Image“ anstelle von „Google“ (Bildersuche in Google Lens, Yandex
-  und TinEye). Beides nutzt das aktuelle Profilfoto in voller Größe von
-  photo.knuddels.de.
+  „Search by Image“ anstelle von „Google“ (Bildersuche in Google Lens, Yandex,
+  TinEye, PimEyes, Baidu und FaceCheck.ID). Beides nutzt das Foto in voller
+  Größe von photo.knuddels.de – bei gemeldeten Albumfotos das Albumfoto,
+  sonst das aktuelle Profilfoto. PimEyes, Baidu und FaceCheck.ID kennen
+  keine Suche per Bild-Adresse: Dort lädt der Melde-Helfer das Foto
+  automatisch in das Upload-Feld (nur direkt nach Klick auf „Search by
+  Image“).
 - Teamauswahl („Meine Teams“: Admin, AET, JuSchu, Profil, Spiele): Der Helfer
   zeigt nur die Verstoß-Kategorien und Werkzeuge der eigenen Teams
 - Anpassungen an Extended Admincall: „Foto Administration“ und der Makro-Button

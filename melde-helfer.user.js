@@ -1,10 +1,13 @@
 // ==UserScript==
 // @name         Melde-Helfer (für Extended Admincall)
 // @namespace    http://ps.addins.net/
-// @version      3.3.1
+// @version      3.4.0
 // @description  AE-Helfer, Kommentargenerierung, Verwarntexte, Teamauswahl und KI-Prüfung von Profilfotos – läuft zusätzlich zu "Extended Admincall". Mit eigener Einstellungsseite.
 // @author       Prymes
 // @match        https://*.knuddels.de/ac/*
+// @match        https://pimeyes.com/*
+// @match        https://graph.baidu.com/*
+// @match        https://facecheck.id/*
 // @run-at       document-idle
 // @homepageURL  https://github.com/Prymes/knuddels-melde-helfer
 // @supportURL   https://github.com/Prymes/knuddels-melde-helfer/issues
@@ -53,7 +56,7 @@
  * 10. Maßnahmen auslesen
  * 11. Kommentargenerierung
  * 12. Verwarntexte
- * 12a. Profilfoto: KI-Prüfung (Hive) und Bildersuche
+ * 12a. Profil-/Albumfoto: KI-Prüfung (Hive) und Bildersuche
  * 13. Listener
  * 14. Menüpunkt
  * 15. Einstellungsseite
@@ -63,6 +66,141 @@
 
 (function () {
   "use strict";
+
+
+  /**
+   * ============================================================
+   * Bildersuche per Upload (PimEyes, Baidu, FaceCheck.ID)
+   * ============================================================
+   *
+   * Diese Suchmaschinen nehmen keine Bild-Adresse in der URL an. Der
+   * Melde-Helfer merkt sich beim Klick auf „Search by Image“ die
+   * Foto-Adresse je Suchmaschine (Tampermonkey-Speicher, 2 Minuten gültig)
+   * und öffnet die Seite. Dort läuft dieses Skript, lädt das Foto und
+   * setzt es in das Upload-Feld – wie das Add-on „Search by Image“.
+   * Ohne offenen Auftrag passiert auf diesen Seiten nichts.
+   */
+
+
+  const BILDSUCHE_UPLOAD_KEY = "meldeHelferBildsuche:";
+  const BILDSUCHE_UPLOAD_GUELTIG = 2 * 60 * 1000;
+
+  const BILDSUCHE_UPLOAD = {
+    "pimeyes.com": { input: "#file-input", wait: 1000, after: pimeyesStart },
+    "graph.baidu.com": { input: 'input[type="file"]', wait: 0 },
+    "facecheck.id": { input: 'input[type="file"]', wait: 500 }
+  };
+
+  const UPLOAD_HOST = window.location.hostname.replace(/^www\./, "");
+
+  if (BILDSUCHE_UPLOAD[UPLOAD_HOST]) {
+    runBildsucheUpload(BILDSUCHE_UPLOAD[UPLOAD_HOST]);
+    return;
+  }
+
+
+  function uploadSleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+
+  async function waitForNode(selector, timeout = 20000) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      const node = document.querySelector(selector);
+      if (node) return node;
+      await uploadSleep(250);
+    }
+    return null;
+  }
+
+
+  function uploadNotice(text, link) {
+    const box = document.createElement("div");
+    box.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483647;max-width:420px;padding:10px 14px;"
+      + "background:#222;color:#fff;font:14px/1.4 sans-serif;border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,.4)";
+    box.textContent = "Melde-Helfer: " + text;
+    if (link) {
+      const a = document.createElement("a");
+      a.href = link;
+      a.target = "_blank";
+      a.textContent = " Foto öffnen";
+      a.style.color = "#8cf";
+      box.append(a);
+    }
+    box.addEventListener("click", () => box.remove());
+    document.body.appendChild(box);
+    setTimeout(() => box.remove(), 15000);
+  }
+
+
+  function loadUploadImage(url) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "GET",
+        url,
+        responseType: "arraybuffer",
+        timeout: 30000,
+        onload: r => {
+          const bytes = new Uint8Array(r.response || []);
+          const jpg = bytes.length > 3 && bytes[0] === 0xFF && bytes[1] === 0xD8;
+          const png = bytes.length > 3 && bytes[0] === 0x89 && bytes[1] === 0x50;
+          if (r.status < 200 || r.status >= 300 || (!jpg && !png)) {
+            reject(new Error("Das Foto konnte nicht geladen werden."));
+            return;
+          }
+          resolve(new File([bytes], png ? "foto.png" : "foto.jpg", { type: png ? "image/png" : "image/jpeg" }));
+        },
+        onerror: () => reject(new Error("photo.knuddels.de ist nicht erreichbar.")),
+        ontimeout: () => reject(new Error("photo.knuddels.de antwortet nicht."))
+      });
+    });
+  }
+
+
+  /**
+   * PimEyes: Suche starten, vorher ggf. die Bestätigungs-Häkchen setzen
+   * (wie im Add-on). Ohne erkanntes Gesicht gibt es keinen Button.
+   */
+  async function pimeyesStart() {
+    const button = await waitForNode(".start-search-inner > button", 15000);
+    if (!button) return;
+    if (button.classList.contains("disabled")) {
+      await uploadSleep(1000);
+      document.querySelectorAll('.permissions input[type="checkbox"]').forEach(box => {
+        if (!box.checked) box.click();
+      });
+      for (let i = 0; i < 40 && button.classList.contains("disabled"); i += 1) await uploadSleep(250);
+    }
+    if (!button.classList.contains("disabled")) button.click();
+  }
+
+
+  async function runBildsucheUpload(engine) {
+    const key = BILDSUCHE_UPLOAD_KEY + UPLOAD_HOST;
+    let auftrag = null;
+    try { auftrag = JSON.parse(GM_getValue(key, "") || "null"); } catch (e) { /* bleibt null */ }
+    if (!auftrag || !auftrag.url || Date.now() - auftrag.time > BILDSUCHE_UPLOAD_GUELTIG) return;
+    GM_setValue(key, "");
+
+    try {
+      const file = await loadUploadImage(auftrag.url);
+      if (engine.wait) await uploadSleep(engine.wait);
+
+      const input = await waitForNode(engine.input);
+      if (!input) throw new Error("Upload-Feld nicht gefunden – bitte das Foto selbst hochladen.");
+
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+
+      if (engine.after) await engine.after();
+    } catch (e) {
+      uploadNotice(e.message, auftrag.url);
+    }
+  }
 
 
   /**
@@ -2052,10 +2190,17 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
   /**
    * ============================================================
-   * 12a. Profilfoto: KI-Prüfung (Hive) und Bildersuche
+   * 12a. Profil-/Albumfoto: KI-Prüfung (Hive) und Bildersuche
    * ============================================================
    *
    * Gilt nur für das gemeldete Foto (img mit mode=viewfoto).
+   *
+   * Albumfotos haben denselben Meldetyp. Erkannt werden sie an
+   * „Albumtitel:“ und dem Link „Albenfoto administrieren“
+   * (photos-admin-albumphoto.html?id=NICK-alb2l20p) unter dem Foto.
+   * Dann wird statt des Profilfotos das Albumfoto in „very large“
+   * genommen (…-alb2vl20p.jpg; gibt es das nicht, leitet
+   * photo.knuddels.de selbst auf die große Fassung um).
    *
    * KI-Prüfung: Nur auf Knopfdruck. Das Foto in der Meldung ist zu klein,
    * deshalb wird das Profilfoto in „very large“ geprüft:
@@ -2087,7 +2232,11 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
     { name: "Google Lens", url: u => "https://lens.google.com/uploadbyurl?url=" + encodeURIComponent(u) },
     // Yandex erwartet die Adresse unkodiert und rpt=imageview dahinter
     { name: "Yandex", url: u => "https://yandex.com/images/search?url=" + u + "&rpt=imageview" },
-    { name: "TinEye", url: u => "https://tineye.com/search?url=" + encodeURIComponent(u) }
+    { name: "TinEye", url: u => "https://tineye.com/search?url=" + encodeURIComponent(u) },
+    // Ohne Such-Adresse: Upload über „Bildersuche per Upload“ (Anfang des Skripts)
+    { name: "PimEyes", upload: "pimeyes.com", url: () => "https://pimeyes.com/en" },
+    { name: "Baidu", upload: "graph.baidu.com", url: () => "https://graph.baidu.com/pcpage/index?tpl_from=pc" },
+    { name: "FaceCheck.ID", upload: "facecheck.id", url: () => "https://facecheck.id/" }
   ];
 
 
@@ -2170,6 +2319,81 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
     if (url.origin + "/" !== PHOTO_HOST) throw new Error("Unerwartete Foto-Adresse – Prüfung abgebrochen.");
     return url.href;
+  }
+
+
+  /**
+   * ID des gemeldeten Albumfotos (z. B. "nick-alb2l20p") oder null,
+   * wenn es ein Profilfoto ist. Gesucht wird im Abschnitt des Fotos nach
+   * dem Link „Albenfoto administrieren“ zusammen mit „Albumtitel:“.
+   */
+  function findAlbumPhotoId(img) {
+    let node = img.parentElement;
+    for (let i = 0; node && i < 6; i += 1, node = node.parentElement) {
+      const link = node.querySelector('a[href*="photos-admin-albumphoto.html"]');
+      if (!link) continue;
+      if (!/Albumtitel\s*:/i.test(node.innerText || node.textContent || "")) return null;
+      try {
+        return new URL(link.href, window.location.href).searchParams.get("id") || null;
+      } catch (e) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+
+  /**
+   * Adresse des Albumfotos in „very large“. Den Ordner (z. B. kde/23e/)
+   * liefert die Admin-Seite des Albumfotos, sonst das Profilfoto derselben
+   * Person (gleicher Ordner).
+   */
+  async function findAlbumPhotoUrl(albumId) {
+    const m = String(albumId).match(/^((.+)-alb\d+)[a-z]+(\d+p)$/i);
+    if (!m) throw new Error(`Unbekannte Albumfoto-ID „${albumId}“.`);
+    const [, base, photoId, suffix] = m;
+
+    let src = null;
+    try {
+      const adminUrl = `${PHOTO_HOST}photos-admin-albumphoto.html?id=${encodeURIComponent(albumId)}&domain=knuddels.de`;
+      const res = await gmGet(adminUrl);
+      const doc = new DOMParser().parseFromString(res.responseText, "text/html");
+      const img = Array.from(doc.querySelectorAll("img")).find(i => (i.getAttribute("src") || "").includes(base));
+      if (img) src = new URL(img.getAttribute("src"), adminUrl);
+    } catch (e) { /* Ausweichweg unten */ }
+
+    if (!src) {
+      const profileUrl = `${PHOTO_HOST}photos-profile.html?d=knuddels.de&id=${encodeURIComponent(photoId)}`;
+      const res = await gmGet(profileUrl);
+      const doc = new DOMParser().parseFromString(res.responseText, "text/html");
+      const img = doc.querySelector("img.albumimage.large") || doc.querySelector("img.albumimage");
+      if (img && img.getAttribute("src")) src = new URL(img.getAttribute("src"), profileUrl);
+    }
+
+    if (!src) throw new Error(`Albumfoto „${albumId}“ nicht gefunden.`);
+
+    const ext = (src.pathname.match(/\.\w+$/) || [".jpg"])[0];
+    src.search = "";
+    src.pathname = src.pathname.replace(/[^/]+$/, `${base}vl${suffix}${ext}`);
+
+    if (src.origin + "/" !== PHOTO_HOST) throw new Error("Unerwartete Foto-Adresse – abgebrochen.");
+    return src.href;
+  }
+
+
+  /**
+   * Foto für KI-Prüfung und Bildersuche: Albumfoto, falls die Meldung
+   * eines betrifft, sonst das Profilfoto.
+   */
+  async function findReportedPhotoUrl(img, status) {
+    const albumId = findAlbumPhotoId(img);
+    if (albumId) {
+      status(`Suche Albumfoto „${albumId}“ …`);
+      return { url: await findAlbumPhotoUrl(albumId), art: "Albumfoto" };
+    }
+    const nick = getFotoNick(img);
+    status(`Suche Profilfoto von „${nick}“ …`);
+    return { url: await findProfilePhotoUrl(nick), art: "Profilfoto" };
   }
 
 
@@ -2341,9 +2565,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
     result.textContent = "Prüfe …";
 
     try {
-      const nick = getFotoNick(img);
-      result.textContent = `Suche Profilfoto von „${nick}“ …`;
-      const fotoUrl = await findProfilePhotoUrl(nick);
+      const { url: fotoUrl, art } = await findReportedPhotoUrl(img, text => { result.textContent = text; });
 
       result.textContent = "Prüfe …";
       let data;
@@ -2356,7 +2578,7 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
         data = await hiveCheckPhoto(key, fotoUrl);
       }
       showHiveResult(result, parseHiveResult(data));
-      result.append(" · ", h("a", { href: fotoUrl, target: "_blank", title: fotoUrl }, "geprüftes Bild"));
+      result.append(" · ", h("a", { href: fotoUrl, target: "_blank", title: fotoUrl }, `geprüftes Bild (${art})`));
       button.textContent = "🤖 Erneut prüfen";
     } catch (e) {
       result.className = "mh-hive-result mh-hive-err";
@@ -2381,17 +2603,20 @@ Bitte verzichte künftig auf derartige Vergleiche und achte auf eine angemessene
 
 
   /**
-   * Bildersuche mit dem öffentlichen Profilfoto in „very large“
+   * Bildersuche mit dem öffentlichen Profil- bzw. Albumfoto in „very large“
    * (photo.knuddels.de) – nicht mit dem Bild aus dem Meldesystem.
+   * Suchmaschinen ohne Such-Adresse bekommen einen Upload-Auftrag.
    */
   async function openImageSearch(img) {
-    const nick = getFotoNick(img);
-    showToast(`Suche Profilfoto von „${nick}“ …`, null, 2500);
-
     try {
-      const imageUrl = await findProfilePhotoUrl(nick);
-      BILDSUCHE.forEach(engine => GM_openInTab(engine.url(imageUrl), { active: false, insert: true }));
-      showToast(`Bildersuche in ${BILDSUCHE.length} Tabs geöffnet: ${BILDSUCHE.map(e => e.name).join(", ")}.`, imageUrl);
+      const { url: imageUrl, art } = await findReportedPhotoUrl(img, text => showToast(text, null, 2500));
+      BILDSUCHE.forEach(engine => {
+        if (engine.upload) {
+          GM_setValue(BILDSUCHE_UPLOAD_KEY + engine.upload, JSON.stringify({ url: imageUrl, time: Date.now() }));
+        }
+        GM_openInTab(engine.url(imageUrl), { active: false, insert: true });
+      });
+      showToast(`Bildersuche (${art}) in ${BILDSUCHE.length} Tabs geöffnet: ${BILDSUCHE.map(e => e.name).join(", ")}.`, imageUrl);
     } catch (e) {
       showToast("Bildersuche nicht möglich: " + e.message, null, 8000);
     }
