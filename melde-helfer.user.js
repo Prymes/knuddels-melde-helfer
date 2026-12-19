@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melde-Helfer (für Extended Admincall)
 // @namespace    http://ps.addins.net/
-// @version      3.4.0
+// @version      3.4.1
 // @description  AE-Helfer, Kommentargenerierung, Verwarntexte, Teamauswahl und KI-Prüfung von Profilfotos – läuft zusätzlich zu "Extended Admincall". Mit eigener Einstellungsseite.
 // @author       Prymes
 // @match        https://*.knuddels.de/ac/*
@@ -86,7 +86,8 @@
   const BILDSUCHE_UPLOAD_GUELTIG = 2 * 60 * 1000;
 
   const BILDSUCHE_UPLOAD = {
-    "pimeyes.com": { input: "#file-input", wait: 1000, after: pimeyesStart },
+    // Neue Seite (Nuxt): zwei Dateifelder – das mit capture ist die Kamera
+    "pimeyes.com": { input: 'input[type="file"][multiple]:not([capture])', wait: 1500, before: pimeyesButtons, after: pimeyesStart },
     "graph.baidu.com": { input: 'input[type="file"]', wait: 0 },
     "facecheck.id": { input: 'input[type="file"]', wait: 500 }
   };
@@ -159,20 +160,58 @@
 
 
   /**
-   * PimEyes: Suche starten, vorher ggf. die Bestätigungs-Häkchen setzen
-   * (wie im Add-on). Ohne erkanntes Gesicht gibt es keinen Button.
+   * PimEyes: Alle „Start Search“-Buttons. Schon auf der Startseite gibt es
+   * welche (Werbung) – gedrückt wird nur einer, der nach dem Upload neu
+   * erscheint (Auswahl-Fenster).
    */
-  async function pimeyesStart() {
-    const button = await waitForNode(".start-search-inner > button", 15000);
-    if (!button) return;
-    if (button.classList.contains("disabled")) {
-      await uploadSleep(1000);
-      document.querySelectorAll('.permissions input[type="checkbox"]').forEach(box => {
-        if (!box.checked) box.click();
-      });
-      for (let i = 0; i < 40 && button.classList.contains("disabled"); i += 1) await uploadSleep(250);
+  function pimeyesButtons() {
+    return Array.from(document.querySelectorAll("button"))
+      .filter(b => /^\s*start search\s*$/i.test(b.textContent || ""));
+  }
+
+
+  function buttonDisabled(button) {
+    return button.disabled || button.classList.contains("disabled") || button.getAttribute("aria-disabled") === "true";
+  }
+
+
+  /**
+   * PimEyes: Suche starten, vorher ggf. die Bestätigungs-Häkchen im
+   * Fenster setzen (wie im Add-on). Ohne erkanntes Gesicht gibt es keinen
+   * neuen Button – dann bleibt es beim Upload.
+   */
+  async function pimeyesStart(vorher, input, file) {
+    const findNew = () => pimeyesButtons().find(b => !vorher.includes(b) && b.offsetParent !== null);
+
+    let button = null;
+    for (let i = 0; i < 60 && !button; i += 1) {
+      await uploadSleep(250);
+      button = findNew();
+
+      // Nach 5 s ohne Reaktion: Foto zusätzlich auf die Ablagefläche „fallen lassen“
+      if (i === 20 && !button) {
+        const zone = input.closest(".group\\/dropzone") || input.parentElement;
+        const target = (zone && zone.querySelector("[data-dropzone]")) || zone;
+        if (target) {
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          ["dragenter", "dragover", "drop"].forEach(type => {
+            target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+          });
+        }
+      }
     }
-    if (!button.classList.contains("disabled")) button.click();
+    if (!button) return;
+
+    if (buttonDisabled(button)) {
+      await uploadSleep(1000);
+      const box = button.closest('[role="dialog"], dialog, form') || document;
+      box.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        if (!cb.checked) cb.click();
+      });
+      for (let i = 0; i < 40 && buttonDisabled(button); i += 1) await uploadSleep(250);
+    }
+    if (!buttonDisabled(button)) button.click();
   }
 
 
@@ -190,13 +229,15 @@
       const input = await waitForNode(engine.input);
       if (!input) throw new Error("Upload-Feld nicht gefunden – bitte das Foto selbst hochladen.");
 
+      const vorher = engine.before ? engine.before() : null;
+
       const dt = new DataTransfer();
       dt.items.add(file);
       input.files = dt.files;
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new Event("change", { bubbles: true }));
 
-      if (engine.after) await engine.after();
+      if (engine.after) await engine.after(vorher, input, file);
     } catch (e) {
       uploadNotice(e.message, auftrag.url);
     }
